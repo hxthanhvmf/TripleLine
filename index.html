@@ -51,8 +51,6 @@
       width: 100%;
       max-width: 480px;
       background: var(--bg-hud);
-      backdrop-filter: blur(12px);
-      -webkit-backdrop-filter: blur(12px);
       border: 1px solid var(--border-subtle);
       border-radius: 14px;
       padding: 6px 10px;
@@ -270,8 +268,6 @@
       inset: 4px;
       border-radius: 12px;
       background: rgba(7, 11, 20, 0.88);
-      backdrop-filter: blur(8px);
-      -webkit-backdrop-filter: blur(8px);
       display: flex;
       flex-direction: column;
       align-items: center;
@@ -279,12 +275,14 @@
       text-align: center;
       padding: 20px;
       z-index: 15;
-      transition: opacity 0.2s ease;
+      transition: opacity 0.2s ease, visibility 0s;
     }
 
     .overlay.hidden {
       opacity: 0;
       pointer-events: none;
+      visibility: hidden;
+      transition: opacity 0.2s ease, visibility 0s linear 0.2s;
     }
 
     .overlay h2 {
@@ -312,6 +310,10 @@
       margin-bottom: 16px;
       width: 100%;
       max-width: 230px;
+    }
+
+    .summary-card.hidden {
+      display: none;
     }
 
     .summary-row {
@@ -347,19 +349,19 @@
       position: fixed;
       inset: 0;
       background: rgba(5, 8, 15, 0.78);
-      backdrop-filter: blur(6px);
-      -webkit-backdrop-filter: blur(6px);
       display: flex;
       align-items: center;
       justify-content: center;
       padding: 16px;
       z-index: 30;
-      transition: opacity 0.2s ease;
+      transition: opacity 0.2s ease, visibility 0s;
     }
 
     .drawer-backdrop.hidden {
       opacity: 0;
       pointer-events: none;
+      visibility: hidden;
+      transition: opacity 0.2s ease, visibility 0s linear 0.2s;
     }
 
     .drawer-card {
@@ -592,6 +594,7 @@
       <div class="info-box">
         <div><strong>Tổng đơn vị đã xoá:</strong> <span id="totalClearedVal">0 ô</span> (không tính ⚡)</div>
         <div><strong>Tốc độ rơi / Tỉ lệ sét:</strong> <span id="speedProbVal">1.0 ô/s • 5.0%</span></div>
+        <div><strong>Khung hình:</strong> <span id="perfVal">đang đo…</span></div>
         <div><strong>Kỷ lục lưu trữ:</strong> <span id="drawerHighVal">0 điểm (0 ô)</span></div>
         <div style="margin-top:4px; border-top:1px solid rgba(148,163,184,0.15); padding-top:6px;">
           • <strong>Triple Line:</strong> ≥ 3 ô giống nhau (ngang, dọc, chéo) tính điểm <code>100×n + 50×n×combo</code>.<br/>
@@ -689,6 +692,7 @@
     class Board {
       constructor() {
         this.cells = Array.from({ length: Config.rows }, () => Array(Config.columns).fill(null));
+        this.version = 0; // tăng mỗi khi bàn cờ đổi, dùng để làm mới lớp nền đã vẽ sẵn
       }
 
       cloneCells() {
@@ -705,12 +709,14 @@
 
       set(r, c, val) {
         this.cells[r][c] = val;
+        this.version++;
       }
 
       remove(positions) {
         for (const p of positions) {
           this.cells[p.row][p.col] = null;
         }
+        this.version++;
       }
 
       positionsOfKinds(kindsSet) {
@@ -792,6 +798,7 @@
             write--;
           }
         }
+        if (falls.length > 0) this.version++;
         return falls;
       }
     }
@@ -1081,6 +1088,7 @@
      * 4. LƯU TRỮ HIGH SCORE (LOCALSTORAGE)
      * ============================================================================
      */
+    let bestCache = null; // kỷ lục đã đọc từ localStorage (không đọc lại mỗi lần cập nhật HUD)
     const HIGH_SCORE_KEY = "puzzlecore.highscore.v1";
 
     function loadHighScore() {
@@ -1104,6 +1112,7 @@
         try {
           localStorage.setItem(HIGH_SCORE_KEY, JSON.stringify(updated));
         } catch {}
+        bestCache = updated;
         return { isNew: true, best: updated };
       }
       return { isNew: false, best };
@@ -1395,7 +1404,7 @@
      * ============================================================================
      */
     const canvas = document.getElementById("gameCanvas");
-    const ctx = canvas.getContext("2d");
+    const ctx = canvas.getContext("2d", { alpha: false, desynchronized: true }); // desynchronized: giảm độ trễ hiển thị
     const sfx = new SoundFX();
 
     let engine = new GameEngine(Date.now());
@@ -1442,12 +1451,49 @@
       canvas.width = Math.floor(logicalW * dpr);
       canvas.height = Math.floor(logicalH * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      spriteCache.clear();
+      stackLayer = null;
+      ghostBoard = null;
     }
 
+    const numberFmt = new Intl.NumberFormat("vi-VN");
+    const hudLast = new Map();
+    const hudEls = new Map();
+
+    function hudEl(id) {
+      let el = hudEls.get(id);
+      if (!el) {
+        el = document.getElementById(id);
+        hudEls.set(id, el);
+      }
+      return el;
+    }
+
+    function setText(id, text) {
+      if (hudLast.get(id) === text) return;
+      hudLast.set(id, text);
+      hudEl(id).textContent = text;
+    }
+
+    function setWidth(id, pct) {
+      const v = `${pct}%`;
+      if (hudLast.get(id) === v) return;
+      hudLast.set(id, v);
+      hudEl(id).style.width = v;
+    }
+
+    function getBest() {
+      if (!bestCache) bestCache = loadHighScore();
+      return bestCache;
+    }
+
+    let rosterUnlocked = -1;
     function buildFruitRosterUI() {
+      const unlockedCount = Difficulty.kinds(engine.level);
+      if (rosterUnlocked === unlockedCount) return; // chỉ dựng lại khi số loại mở khoá đổi
+      rosterUnlocked = unlockedCount;
       const container = document.getElementById("fruitRoster");
       container.innerHTML = "";
-      const unlockedCount = Difficulty.kinds(engine.level);
       document.getElementById("unlockedCountText").textContent = `${unlockedCount}/15`;
 
       FRUITS.forEach((f, idx) => {
@@ -1465,23 +1511,23 @@
     }
 
     function updateHUD() {
-      const best = loadHighScore();
+      const best = getBest();
       const speed = Difficulty.fallSpeed(engine.level);
       const prob = Difficulty.lightningProbability(engine.level) * 100;
 
-      document.getElementById("scoreVal").textContent = engine.score.toLocaleString("vi-VN");
-      document.getElementById("highScoreVal").textContent = best.score.toLocaleString("vi-VN");
-      document.getElementById("levelVal").textContent = engine.level;
+      setText("scoreVal", numberFmt.format(engine.score));
+      setText("highScoreVal", numberFmt.format(best.score));
+      setText("levelVal", String(engine.level));
 
-      document.getElementById("levelProgressText").textContent = `${engine.levelProgress}/${Config.clearsPerLevel}`;
-      document.getElementById("levelProgressBar").style.width = `${Math.min(100, (engine.levelProgress / Config.clearsPerLevel) * 100)}%`;
+      setText("levelProgressText", `${engine.levelProgress}/${Config.clearsPerLevel}`);
+      setWidth("levelProgressBar", Math.min(100, (engine.levelProgress / Config.clearsPerLevel) * 100));
 
-      document.getElementById("magicCounterText").textContent = `${engine.normalSinceMagic}/${Config.magicEvery}`;
-      document.getElementById("magicProgressBar").style.width = `${Math.min(100, (engine.normalSinceMagic / Config.magicEvery) * 100)}%`;
+      setText("magicCounterText", `${engine.normalSinceMagic}/${Config.magicEvery}`);
+      setWidth("magicProgressBar", Math.min(100, (engine.normalSinceMagic / Config.magicEvery) * 100));
 
-      document.getElementById("totalClearedVal").textContent = `${engine.totalCleared.toLocaleString("vi-VN")} ô`;
-      document.getElementById("speedProbVal").textContent = `${speed.toFixed(1)} ô/s • ${prob.toFixed(1)}%`;
-      document.getElementById("drawerHighVal").textContent = `${best.score.toLocaleString("vi-VN")} điểm (${best.cleared.toLocaleString("vi-VN")} ô)`;
+      setText("totalClearedVal", `${numberFmt.format(engine.totalCleared)} ô`);
+      setText("speedProbVal", `${speed.toFixed(1)} ô/s • ${prob.toFixed(1)}%`);
+      setText("drawerHighVal", `${numberFmt.format(best.score)} điểm (${numberFmt.format(best.cleared)} ô)`);
 
       buildFruitRosterUI();
     }
@@ -1551,10 +1597,7 @@
     }
 
     function handleOutcome(outcome) {
-      if (outcome.type === "moved") {
-        updateHUD();
-        return;
-      }
+      if (outcome.type === "moved") return; // rơi một hàng không làm đổi HUD
       if (outcome.type !== "locked") return;
 
       const { report } = outcome;
@@ -1647,95 +1690,169 @@
      * 7. VẼ BÀN CỜ, Ô TRÁI CÂY, TIA SÉT, MAGIC & HIỆU ỨNG TRÊN CANVAS
      * ============================================================================
      */
+    function drawRoundedRectOn(g, x, y, w, h, r) {
+      g.beginPath();
+      g.moveTo(x + r, y);
+      g.arcTo(x + w, y, x + w, y + h, r);
+      g.arcTo(x + w, y + h, x, y + h, r);
+      g.arcTo(x, y + h, x, y, r);
+      g.arcTo(x, y, x + w, y, r);
+      g.closePath();
+    }
+
     function drawRoundedRect(x, y, w, h, r) {
-      ctx.beginPath();
-      ctx.moveTo(x + r, y);
-      ctx.arcTo(x + w, y, x + w, y + h, r);
-      ctx.arcTo(x + w, y + h, x, y + h, r);
-      ctx.arcTo(x, y + h, x, y, r);
-      ctx.arcTo(x, y, x + w, y, r);
-      ctx.closePath();
+      drawRoundedRectOn(ctx, x, y, w, h, r);
+    }
+
+    const EMOJI_FONT = '"Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif';
+    const TILE_PAD = 2;
+    const spriteCache = new Map(); // mỗi loại ô chỉ vẽ chi tiết MỘT lần, sau đó chỉ drawImage
+
+    // Vẽ chi tiết một ô lên context g (dùng khi tạo sprite)
+    function paintTile(g, tile, x, y, size, radius) {
+      if (tile.type === "fruit") {
+        const fruit = FRUITS[tile.kind] || FRUITS[0];
+        drawRoundedRectOn(g, x, y, size, size, radius);
+        g.fillStyle = fruit.bg;
+        g.fill();
+
+        g.lineWidth = 1.5;
+        g.strokeStyle = fruit.border;
+        g.stroke();
+
+        drawRoundedRectOn(g, x + 2, y + 2, size - 4, size * 0.42, radius * 0.7);
+        g.fillStyle = "rgba(255, 255, 255, 0.13)";
+        g.fill();
+
+        g.fillStyle = "#ffffff"; // đặt lại màu đục: nếu không, emoji kế thừa alpha 0.13 của dải bóng (Android/Chrome)
+        g.font = `${Math.floor(size * 0.68)}px ${EMOJI_FONT}`;
+        g.textAlign = "center";
+        g.textBaseline = "middle";
+        g.fillText(fruit.emoji, x + size / 2, y + size / 2 + 1);
+      } else if (tile.type === "lightning") {
+        drawRoundedRectOn(g, x, y, size, size, radius);
+        const grad = g.createLinearGradient(x, y, x + size, y + size);
+        grad.addColorStop(0, "#facc15");
+        grad.addColorStop(1, "#ea580c");
+        g.fillStyle = grad;
+        g.fill();
+        g.lineWidth = 2;
+        g.strokeStyle = "#fef08a";
+        g.stroke();
+
+        g.fillStyle = "#ffffff";
+        g.font = `${Math.floor(size * 0.7)}px ${EMOJI_FONT}`;
+        g.textAlign = "center";
+        g.textBaseline = "middle";
+        g.fillText("⚡", x + size / 2, y + size / 2 + 1);
+      } else if (tile.type === "magic") {
+        drawRoundedRectOn(g, x, y, size, size, radius);
+        const grad = g.createLinearGradient(x, y, x + size, y + size);
+        grad.addColorStop(0, "#ec4899");
+        grad.addColorStop(0.5, "#8b5cf6");
+        grad.addColorStop(1, "#06b6d4");
+        g.fillStyle = grad;
+        g.fill();
+        g.lineWidth = 2;
+        g.strokeStyle = "#ffffff";
+        g.stroke();
+
+        g.fillStyle = "#ffffff";
+        g.font = `${Math.floor(size * 0.7)}px ${EMOJI_FONT}`;
+        g.textAlign = "center";
+        g.textBaseline = "middle";
+        g.fillText("🌟", x + size / 2, y + size / 2 + 1);
+      }
+    }
+
+    function getSprite(tile) {
+      const key = tile.type === "fruit" ? `f${tile.kind}` : tile.type;
+      let sprite = spriteCache.get(key);
+      if (!sprite) {
+        const px = Math.max(1, Math.round(cellSize * dpr));
+        sprite = document.createElement("canvas");
+        sprite.width = px;
+        sprite.height = px;
+        const g = sprite.getContext("2d");
+        g.scale(px / cellSize, px / cellSize);
+        paintTile(g, tile, TILE_PAD, TILE_PAD, cellSize - TILE_PAD * 2, Math.max(5, cellSize * 0.22));
+        spriteCache.set(key, sprite);
+      }
+      return sprite;
     }
 
     function drawTile(col, row, tile, options = {}) {
       if (row < 0) return; // phần khối còn trên mép bảng, chưa lộ ra
-      const pad = 2;
-      const x = col * cellSize + pad;
-      const y = row * cellSize + pad;
-      const size = cellSize - pad * 2;
-      const radius = Math.max(5, cellSize * 0.22);
+      const x = col * cellSize;
+      const y = row * cellSize;
+      const sprite = getSprite(tile);
+      const special = options.alpha !== undefined || (options.scale && options.scale !== 1) || options.flash;
+      if (!special) {
+        ctx.drawImage(sprite, x, y, cellSize, cellSize);
+        return;
+      }
 
       ctx.save();
       if (options.alpha !== undefined) ctx.globalAlpha = options.alpha;
       if (options.scale && options.scale !== 1) {
-        const cx = x + size / 2;
-        const cy = y + size / 2;
+        const cx = x + cellSize / 2;
+        const cy = y + cellSize / 2;
         ctx.translate(cx, cy);
         ctx.scale(options.scale, options.scale);
         ctx.translate(-cx, -cy);
       }
-
-      if (tile.type === "fruit") {
-        const fruit = FRUITS[tile.kind] || FRUITS[0];
-        drawRoundedRect(x, y, size, size, radius);
-        ctx.fillStyle = fruit.bg;
-        ctx.fill();
-
-        ctx.lineWidth = 1.5;
-        ctx.strokeStyle = fruit.border;
-        ctx.stroke();
-
-        drawRoundedRect(x + 2, y + 2, size - 4, size * 0.42, radius * 0.7);
-        ctx.fillStyle = "rgba(255, 255, 255, 0.13)";
-        ctx.fill();
-
-        ctx.fillStyle = "#ffffff"; // đặt lại màu đục: nếu không, emoji kế thừa alpha 0.13 của dải bóng (Android/Chrome)
-        ctx.font = `${Math.floor(size * 0.68)}px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif`;
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText(fruit.emoji, x + size / 2, y + size / 2 + 1);
-      } else if (tile.type === "lightning") {
-        drawRoundedRect(x, y, size, size, radius);
-        const grad = ctx.createLinearGradient(x, y, x + size, y + size);
-        grad.addColorStop(0, "#facc15");
-        grad.addColorStop(1, "#ea580c");
-        ctx.fillStyle = grad;
-        ctx.fill();
-        ctx.lineWidth = 2;
-        ctx.strokeStyle = "#fef08a";
-        ctx.stroke();
-
-        ctx.fillStyle = "#ffffff";
-        ctx.font = `${Math.floor(size * 0.7)}px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif`;
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText("⚡", x + size / 2, y + size / 2 + 1);
-      } else if (tile.type === "magic") {
-        drawRoundedRect(x, y, size, size, radius);
-        const grad = ctx.createLinearGradient(x, y, x + size, y + size);
-        grad.addColorStop(0, "#ec4899");
-        grad.addColorStop(0.5, "#8b5cf6");
-        grad.addColorStop(1, "#06b6d4");
-        ctx.fillStyle = grad;
-        ctx.fill();
-        ctx.lineWidth = 2;
-        ctx.strokeStyle = "#ffffff";
-        ctx.stroke();
-
-        ctx.fillStyle = "#ffffff";
-        ctx.font = `${Math.floor(size * 0.7)}px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif`;
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText("🌟", x + size / 2, y + size / 2 + 1);
-      }
-
+      ctx.drawImage(sprite, x, y, cellSize, cellSize);
       if (options.flash) {
-        drawRoundedRect(x, y, size, size, radius);
+        const size = cellSize - TILE_PAD * 2;
+        drawRoundedRect(x + TILE_PAD, y + TILE_PAD, size, size, Math.max(5, cellSize * 0.22));
         ctx.fillStyle = `rgba(255, 255, 255, ${0.45 + 0.45 * Math.sin(stepProgress * Math.PI * 3)})`;
         ctx.fill();
       }
-
       ctx.restore();
+    }
+
+    // Lớp nền: toàn bộ ô đã nằm yên được vẽ sẵn vào một canvas ẩn, chỉ vẽ lại khi bàn cờ đổi
+    let stackLayer = null;
+    let stackOwner = null;
+    let stackVersion = -1;
+
+    function ensureStackLayer() {
+      const board = engine.board;
+      if (stackLayer && stackOwner === board && stackVersion === board.version) return;
+      if (!stackLayer) stackLayer = document.createElement("canvas");
+      if (stackLayer.width !== canvas.width || stackLayer.height !== canvas.height) {
+        stackLayer.width = canvas.width;
+        stackLayer.height = canvas.height;
+      }
+      const g = stackLayer.getContext("2d");
+      g.setTransform(1, 0, 0, 1, 0, 0);
+      g.clearRect(0, 0, stackLayer.width, stackLayer.height);
+      g.setTransform(dpr, 0, 0, dpr, 0, 0);
+      for (let r = 0; r < Config.rows; r++) {
+        for (let c = 0; c < Config.columns; c++) {
+          const kind = board.get(r, c);
+          if (kind !== null) {
+            g.drawImage(getSprite({ type: "fruit", kind }), c * cellSize, r * cellSize, cellSize, cellSize);
+          }
+        }
+      }
+      stackOwner = board;
+      stackVersion = board.version;
+    }
+
+    // Hàng đáp của ô "ma" chỉ tính lại khi khối đổi hàng/cột hoặc bàn cờ đổi
+    let ghostBoard = null;
+    let ghostKey = "";
+    let ghostRowCache = null;
+    function cachedGhostRow() {
+      const cur = engine.current;
+      const key = `${cur.col}|${cur.row}|${cur.tiles.length}|${engine.board.version}`;
+      if (ghostBoard !== engine.board || ghostKey !== key) {
+        ghostBoard = engine.board;
+        ghostKey = key;
+        ghostRowCache = engine.getGhostRow();
+      }
+      return ghostRowCache;
     }
 
     function render() {
@@ -1802,14 +1919,8 @@
           }
         }
       } else {
-        for (let r = 0; r < Config.rows; r++) {
-          for (let c = 0; c < Config.columns; c++) {
-            const kind = engine.board.get(r, c);
-            if (kind !== null) {
-              drawTile(c, r, { type: "fruit", kind });
-            }
-          }
-        }
+        ensureStackLayer();
+        ctx.drawImage(stackLayer, 0, 0, w, h);
       }
 
       if (lightningBeamCol !== null) {
@@ -1827,7 +1938,7 @@
       }
 
       if (engine.current && !activeStep && gameState !== "gameover") {
-        const ghostRow = engine.getGhostRow();
+        const ghostRow = cachedGhostRow();
         if (ghostRow !== null && ghostRow !== engine.current.row) {
           engine.current.tiles.forEach((tile, idx) => {
             drawTile(engine.current.col, ghostRow + idx, tile, { alpha: 0.22 });
@@ -1875,10 +1986,28 @@
      * 8. VÒNG LẶP CHÍNH & ĐIỀU KHIỂN VUỐT / BÀN PHÍM / MENU ⚙️
      * ============================================================================
      */
+    let perfFrames = 0;
+    let perfElapsed = 0;
+    let perfWorst = 0;
+    let perfText = "đang đo…";
+
     function mainLoop(timestamp) {
       if (!lastTimestamp) lastTimestamp = timestamp;
       const dt = timestamp - lastTimestamp;
       lastTimestamp = timestamp;
+
+      if (dt > 0 && dt < 1000) {
+        perfFrames += 1;
+        perfElapsed += dt;
+        if (dt > perfWorst) perfWorst = dt;
+        if (perfElapsed >= 1000) {
+          perfText = `${Math.round((perfFrames * 1000) / perfElapsed)} fps • chậm nhất ${perfWorst.toFixed(0)} ms`;
+          perfFrames = 0;
+          perfElapsed = 0;
+          perfWorst = 0;
+          if (!settingsDrawer.classList.contains("hidden")) setText("perfVal", perfText);
+        }
+      }
 
       if (gameState === "playing") {
         fallAccumulator += dt;
@@ -2024,6 +2153,7 @@
 
     function openSettingsDrawer() {
       updateHUD();
+      setText("perfVal", perfText);
       settingsDrawer.classList.remove("hidden");
     }
 
