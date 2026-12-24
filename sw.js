@@ -1,7 +1,7 @@
 /* Service worker của Triple Line: lưu game vào máy để chơi offline.
  * Chiến lược: có bản lưu thì dùng ngay (mở nhanh, offline được) và âm thầm tải bản mới về cho lần mở sau.
  * Chỉ cần đổi CACHE (v1 -> v2...) khi bạn thêm/bớt tệp trong ASSETS; sửa index.html thì KHÔNG cần đổi. */
-const CACHE = "tripleline-v1";
+const CACHE = "tripleline-v2";
 const ASSETS = [
   "./",
   "./index.html",

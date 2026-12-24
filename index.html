@@ -2,18 +2,20 @@
 <html lang="vi">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <link rel="manifest" href="manifest.webmanifest" />
   <meta name="theme-color" content="#060911" />
+  <meta name="color-scheme" content="dark" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black" />
   <meta name="apple-mobile-web-app-title" content="Triple Line" />
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
   <link rel="icon" type="image/png" href="icons/icon-192.png" />
   <title>Xếp Gạch Trái Cây 10x19 - PuzzleCore</title>
   <style>
     :root {
+      color-scheme: dark;
       --bg-main: #060911;
       --bg-hud: rgba(15, 23, 42, 0.82);
       --border-subtle: rgba(148, 163, 184, 0.22);
@@ -35,16 +37,18 @@
 
     html, body {
       width: 100%;
-      height: 100dvh;
       height: 100vh;
+      height: 100dvh;
       overflow: hidden;
-      background: radial-gradient(circle at 50% 20%, #162036 0%, #05080f 100%);
+      background-color: #060911;
+      background-image: radial-gradient(circle at 50% 20%, #162036 0%, #05080f 100%);
       color: var(--text-primary);
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
     }
 
     .fullscreen-shell {
       width: 100%;
+      height: 100vh;
       height: 100dvh;
       display: flex;
       flex-direction: column;
@@ -200,6 +204,7 @@
       flex: 1;
       width: 100%;
       min-height: 0;
+      overflow: hidden;
       display: flex;
       align-items: center;
       justify-content: center;
@@ -2238,10 +2243,30 @@
       spawnPopup(`LEVEL ${engine.level}`, `Mở khoá ${Difficulty.kinds(engine.level)} loại`, 4.5, 4, "#38bdf8");
     });
 
-    window.addEventListener("resize", resizeCanvas);
+    // Đo lại bàn cờ mỗi khi vùng chứa đổi kích thước. iOS (nhất là khi mở từ màn hình chính) đôi khi
+    // báo kích thước muộn hoặc không phát sự kiện resize, làm bàn cờ vẽ to hơn vùng thật và đè lên HUD/nút.
+    let lastStageW = -1, lastStageH = -1, lastDprKey = -1, resizeQueued = false;
+    function resizeIfStageChanged(force) {
+      const r = document.getElementById("boardStage").getBoundingClientRect();
+      const dprKey = window.devicePixelRatio || 1;
+      if (!force && Math.abs(r.width - lastStageW) < 0.5 && Math.abs(r.height - lastStageH) < 0.5 && dprKey === lastDprKey) return;
+      lastStageW = r.width; lastStageH = r.height; lastDprKey = dprKey;
+      resizeCanvas();
+    }
+    function scheduleResize() {
+      if (resizeQueued) return;
+      resizeQueued = true;
+      requestAnimationFrame(() => { resizeQueued = false; resizeIfStageChanged(false); });
+    }
+    window.addEventListener("resize", scheduleResize);
+    window.addEventListener("orientationchange", () => setTimeout(scheduleResize, 250));
+    window.addEventListener("pageshow", scheduleResize);
+    if (window.visualViewport) window.visualViewport.addEventListener("resize", scheduleResize);
+    if (window.ResizeObserver) new ResizeObserver(scheduleResize).observe(document.getElementById("boardStage"));
+    [300, 1000, 2500].forEach((ms) => setTimeout(scheduleResize, ms));
 
     // Khởi tạo ban đầu
-    resizeCanvas();
+    resizeIfStageChanged(true);
     updateHUD();
     showOverlay("start");
     requestAnimationFrame(mainLoop);
